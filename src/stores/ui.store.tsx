@@ -1,12 +1,15 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Sentry from "@sentry/react-native";
 import { Assets } from "assets";
 import { Parser } from "expr-eval";
 import { solNative } from "lib/SolNative";
 import { CONSTANTS } from "lib/constants";
+import { defaultShortcuts, windowManagementItemIds } from "lib/shortcuts";
 import { googleTranslate } from "lib/translator";
+import MiniSearch from "minisearch";
 import {
-	autorun,
 	type IReactionDisposer,
+	autorun,
 	makeAutoObservable,
 	reaction,
 	runInAction,
@@ -21,10 +24,7 @@ import {
 } from "react-native";
 import type { IRootStore } from "store";
 import { createBaseItems } from "./items";
-import MiniSearch from "minisearch";
-import * as Sentry from "@sentry/react-native";
 import { storage } from "./storage";
-import { defaultShortcuts } from "lib/shortcuts";
 
 const exprParser = new Parser();
 
@@ -232,6 +232,8 @@ export const createUIStore = (root: IRootStore) => {
 				store.hasDismissedGettingStarted =
 					parsedStore.hasDismissedGettingStarted ?? false;
 				store.hyperKeyEnabled = parsedStore.hyperKeyEnabled ?? false;
+				store.windowManagementEnabled =
+					parsedStore.windowManagementEnabled ?? false;
 				store.disabledItemIds = parsedStore.disabledItemIds ?? [];
 			});
 
@@ -242,7 +244,7 @@ export const createUIStore = (root: IRootStore) => {
 			);
 			solNative.setMediaKeyForwardingEnabled(store.mediaKeyForwardingEnabled);
 			solNative.setHyperKeyEnabled(store.hyperKeyEnabled);
-			solNative.updateHotkeys(toJS(store.shortcuts));
+			solNative.updateHotkeys(toJS(store.effectiveShortcuts));
 
 			store.username = solNative.userName();
 			store.getApps();
@@ -318,6 +320,7 @@ export const createUIStore = (root: IRootStore) => {
 		confirmCallback: null as (() => any) | null,
 		confirmTitle: null as string | null,
 		hyperKeyEnabled: false,
+		windowManagementEnabled: false,
 		//    _____                            _           _
 		//   / ____|                          | |         | |
 		//  | |     ___  _ __ ___  _ __  _   _| |_ ___  __| |
@@ -326,6 +329,19 @@ export const createUIStore = (root: IRootStore) => {
 		//   \_____\___/|_| |_| |_| .__/ \__,_|\__\___|\__,_|
 		//                        | |
 		//                        |_|
+		get effectiveShortcuts(): Record<string, string> {
+			if (store.windowManagementEnabled) {
+				return store.shortcuts;
+			}
+			// Filter out window management shortcuts when disabled
+			const filtered: Record<string, string> = {};
+			for (const [key, value] of Object.entries(store.shortcuts)) {
+				if (!windowManagementItemIds.includes(key)) {
+					filtered[key] = value;
+				}
+			}
+			return filtered;
+		},
 		get files(): Item[] {
 			if (!!store.query && store.focusedWidget === Widget.FILE_SEARCH) {
 				runInAction(() => {
@@ -445,6 +461,11 @@ export const createUIStore = (root: IRootStore) => {
 		setHyperKeyEnabled: (enabled: boolean) => {
 			store.hyperKeyEnabled = enabled;
 			solNative.setHyperKeyEnabled(enabled);
+		},
+		setWindowManagementEnabled: (enabled: boolean) => {
+			store.windowManagementEnabled = enabled;
+			// Re-register hotkeys with or without window management shortcuts
+			solNative.updateHotkeys(toJS(store.effectiveShortcuts));
 		},
 		rotateScratchPadColor: () => {
 			if (store.scratchPadColor === ScratchPadColor.SYSTEM) {
@@ -979,12 +1000,12 @@ export const createUIStore = (root: IRootStore) => {
 			}
 
 			store.shortcuts[id] = shortcut;
-			solNative.updateHotkeys(toJS(store.shortcuts));
+			solNative.updateHotkeys(toJS(store.effectiveShortcuts));
 		},
 
 		restoreDefaultShorcuts() {
 			store.shortcuts = defaultShortcuts;
-			solNative.updateHotkeys(defaultShortcuts);
+			solNative.updateHotkeys(toJS(store.effectiveShortcuts));
 		},
 
 		setWindowHeight(e: LayoutChangeEvent) {
